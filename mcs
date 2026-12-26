@@ -17,7 +17,6 @@ elif [ "$1" == "plugin" ]; then
     cd plugins
     wget -O "$3.jar" "$4"
 elif [ "$1" == "mcs" ]; then
-cd ~/bin/
-
-
+    cd ~/bin/
+    wget https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
 fi
