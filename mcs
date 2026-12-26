@@ -9,14 +9,14 @@ if [ "$1" == "start" ]; then
 elif [ "$1" == "mount" ]; then
     screen -r $2
 elif [ "$1" == "stop" ]; then
-    screen -S $2 -X stuff 'stop\n'
+    screen -S $2 -X stuff 'stop\r'
     screen -ls
 elif [ "$1" == "upgrade" ]; then
     wget -O "server.jar" "$3"
 elif [ "$1" == "plugin" ]; then
     cd plugins
     wget -O "$3.jar" "$4"
-elif [ "$1" == "mcs" ]; then
+elif [ "$1" == "up" ]; then
     cd ~/bin/
     rm mcs
     wget -O mcs https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
