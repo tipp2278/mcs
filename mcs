@@ -1,0 +1,19 @@
+#!/bin/bash
+
+cd ~/Documents/$2
+
+if [ "$1" == "start" ]; then
+    screen -S $2 -X stuff 'stop\n'
+    screen -dmS $2 java -Xms$3 -Xmx$4 -jar server.jar
+    screen -ls
+elif [ "$1" == "mount" ]; then
+    screen -r $2
+elif [ "$1" == "stop" ]; then
+    screen -S $2 -X stuff 'stop\n'
+    screen -ls
+elif [ "$1" == "upgrade" ]; then
+    wget -O "server.jar" "$3"
+elif [ "$1" == "plugin" ]; then
+    cd plugins
+    wget -O "$3.jar" "$4"
+fi
