@@ -19,4 +19,5 @@ elif [ "$1" == "plugin" ]; then
 elif [ "$1" == "mcs" ]; then
     cd ~/bin/
     wget https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
+    chmod +x mcs
 fi
