@@ -16,4 +16,8 @@ elif [ "$1" == "upgrade" ]; then
 elif [ "$1" == "plugin" ]; then
     cd plugins
     wget -O "$3.jar" "$4"
+elif [ "$1" == "mcs" ]; then
+cd ~/bin/
+
+
 fi
