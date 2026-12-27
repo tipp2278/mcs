@@ -3,6 +3,11 @@
 set -e
 
 command_name="${1:-}"
+script_path="$(command -v "$0")"
+case "$script_path" in
+    /*) ;;
+    *) script_path="$PWD/$script_path" ;;
+esac
 
 usage() {
     cat <<'EOF'
@@ -11,6 +16,13 @@ Usage:
   mcs gen <server> [min-memory] [max-memory] [minecraft-version]
   mcs attach|mount <server>
   mcs stop <server>
+  mcs restart <server>
+  mcs schedule list
+  mcs schedule add <server> <start|stop|restart> hourly [minute]
+  mcs schedule add <server> <start|stop|restart> daily <HH:MM>
+  mcs schedule add <server> <start|stop|restart> weekly <MON-SUN> <HH:MM>
+  mcs schedule edit <job-id> <server> <start|stop|restart> <preset> [details]
+  mcs schedule remove <job-id>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
   mcs plugin --modrinth <minecraft-version> <project-slug> <server> <loader> [<server> <loader> ...]
@@ -27,10 +39,135 @@ require_server() {
     fi
 }
 
+cron_load() {
+    current_crontab=""
+    if current_crontab="$(crontab -l 2>&1)"; then
+        return 0
+    fi
+    case "$current_crontab" in
+        *"no crontab"*)
+            current_crontab=""
+            return 0
+            ;;
+        *)
+            echo "$current_crontab" >&2
+            return 1
+            ;;
+    esac
+}
+
+cron_has_marker() {
+    printf '%s\n' "$current_crontab" |
+        awk -v marker="$1" '$NF == marker { found = 1 } END { exit !found }'
+}
+
+cron_write() {
+    local marker="$1"
+    local new_entry="$2"
+    local cron_temp
+    cron_temp="$(mktemp)" || return 1
+
+    if [ -n "$current_crontab" ]; then
+        if ! printf '%s\n' "$current_crontab" |
+            awk -v marker="$marker" '$NF != marker' > "$cron_temp"; then
+            rm -f "$cron_temp"
+            return 1
+        fi
+    fi
+    if [ -n "$new_entry" ]; then
+        if ! printf '%s\n' "$new_entry" >> "$cron_temp"; then
+            rm -f "$cron_temp"
+            return 1
+        fi
+    fi
+
+    if crontab "$cron_temp"; then
+        rm -f "$cron_temp"
+        return 0
+    fi
+    rm -f "$cron_temp"
+    return 1
+}
+
+build_cron_schedule() {
+    preset="$1"
+    shift
+    case "$preset" in
+        hourly)
+            if [ "$#" -gt 1 ]; then
+                echo "Usage: hourly [minute 0-59]" >&2
+                return 1
+            fi
+            cron_minute="${1:-0}"
+            if ! [[ "$cron_minute" =~ ^[0-9]{1,2}$ ]] || ((10#$cron_minute > 59)); then
+                echo "Hourly minute must be between 0 and 59." >&2
+                return 1
+            fi
+            cron_minute=$((10#$cron_minute))
+            cron_expression="$cron_minute * * * *"
+            ;;
+        daily)
+            if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+                echo "Usage: daily HH:MM (24-hour time)" >&2
+                return 1
+            fi
+            cron_hour=$((10#${BASH_REMATCH[1]}))
+            cron_minute=$((10#${BASH_REMATCH[2]}))
+            cron_expression="$cron_minute $cron_hour * * *"
+            ;;
+        weekly)
+            if [ "$#" -ne 2 ] || ! [[ "$2" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]]; then
+                echo "Usage: weekly DAY HH:MM" >&2
+                return 1
+            fi
+            cron_hour=$((10#${BASH_REMATCH[1]}))
+            cron_minute=$((10#${BASH_REMATCH[2]}))
+            case "${1^^}" in
+                SUN|0|7) cron_weekday=0 ;;
+                MON|1) cron_weekday=1 ;;
+                TUE|2) cron_weekday=2 ;;
+                WED|3) cron_weekday=3 ;;
+                THU|4) cron_weekday=4 ;;
+                FRI|5) cron_weekday=5 ;;
+                SAT|6) cron_weekday=6 ;;
+                *)
+                    echo "Weekday must be MON-SUN or 0-7." >&2
+                    return 1
+                    ;;
+            esac
+            cron_expression="$cron_minute $cron_hour * * $cron_weekday"
+            ;;
+        *)
+            echo "Schedule must be hourly, daily, or weekly." >&2
+            return 1
+            ;;
+    esac
+}
+
 case "$command_name" in
     start)
         require_server "$@"
         server_name="$2"
+        server_directory="$HOME/Documents/$server_name"
+        runner_pid_file="$server_directory/.mcs-runner.pid"
+        if [ -f "$runner_pid_file" ]; then
+            runner_pid="$(cat "$runner_pid_file")"
+            if [[ "$runner_pid" =~ ^[0-9]+$ ]] && kill -0 "$runner_pid" 2>/dev/null; then
+                echo "[mcs] Server '$server_name' is already running." >&2
+                exit 1
+            fi
+            rm -f "$runner_pid_file"
+        fi
+        if [ ! -x "$server_directory/run-server.sh" ]; then
+            echo "[mcs] WARNING: Auto-restart is not configured for '$server_name'; run mcs gen for this server." >&2
+        fi
+
+        echo "[mcs] Updating Modrinth plugins for '$server_name'..."
+        if "$script_path" modrinth-update --from-start "$server_name"; then
+            echo "[mcs] Plugin update check completed for '$server_name'."
+        else
+            echo "[mcs] WARNING: Plugin update failed; continuing with existing plugins." >&2
+        fi
 
         cd "$HOME/Documents/$server_name"
         echo "[mcs] Starting server '$server_name'..."
@@ -43,13 +180,38 @@ case "$command_name" in
         min_memory="${3:-1G}"
         max_memory="${4:-2G}"
         minecraft_version="${5:-}"
+        if ! [[ "$server_name" =~ ^[[:alnum:]_. -]+$ ]]; then
+            echo "Server name may contain only letters, numbers, spaces, dot, underscore, and dash." >&2
+            exit 1
+        fi
+        if [ "$server_name" = "." ] || [ "$server_name" = ".." ]; then
+            echo "Invalid server name: $server_name" >&2
+            exit 1
+        fi
+        if ! [[ "$min_memory" =~ ^[0-9]+[KkMmGg]?$ ]] || ! [[ "$max_memory" =~ ^[0-9]+[KkMmGg]?$ ]]; then
+            echo "Memory values must be numeric, optionally followed by K, M, or G." >&2
+            exit 1
+        fi
+        server_directory="$HOME/Documents/$server_name"
+        runner_pid_file="$server_directory/.mcs-runner.pid"
+        if [ -f "$runner_pid_file" ]; then
+            runner_pid="$(cat "$runner_pid_file")"
+            if [[ "$runner_pid" =~ ^[0-9]+$ ]] && kill -0 "$runner_pid" 2>/dev/null; then
+                echo "[mcs] Stop '$server_name' before regenerating its launch scripts." >&2
+                exit 1
+            fi
+            rm -f "$runner_pid_file"
+        fi
         if [ -n "$minecraft_version" ] && [[ ! "$minecraft_version" =~ ^[[:alnum:]._+-]+$ ]]; then
             echo "Invalid Minecraft version: $minecraft_version" >&2
             exit 1
         fi
         minecraft_version_assignment=$(printf '%q' "$minecraft_version")
+        server_directory_assignment=$(printf '%q' "$server_directory")
+        stop_marker_assignment=$(printf '%q' "$server_directory/.mcs-stop")
+        runner_pid_assignment=$(printf '%q' "$server_directory/.mcs-runner.pid")
 
-        cd "$HOME/Documents/$server_name"
+        cd "$server_directory"
         echo "[mcs] Generating start.sh for '$server_name'..."
         cat > start.sh <<EOF
 #!/bin/bash
@@ -57,12 +219,50 @@ MINECRAFT_VERSION=$minecraft_version_assignment
 
 set -euo pipefail
 
-screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
+cd $server_directory_assignment
+runner_pid_file=$runner_pid_assignment
+stop_marker=$stop_marker_assignment
+if [ -f "\$runner_pid_file" ]; then
+    runner_pid="\$(cat "\$runner_pid_file")"
+    if [[ "\$runner_pid" =~ ^[0-9]+$ ]] && kill -0 "\$runner_pid" 2>/dev/null; then
+        echo "Server '$server_name' is already running." >&2
+        exit 1
+    fi
+    rm -f "\$runner_pid_file"
+fi
+rm -f "\$stop_marker"
 echo "Starting server '$server_name'..."
-screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
+screen -dmS "$server_name" ./run-server.sh
 echo "Server start requested for '$server_name'."
 EOF
+        cat > run-server.sh <<EOF
+#!/bin/bash
+set -uo pipefail
+
+stop_marker=$stop_marker_assignment
+runner_pid_file=$runner_pid_assignment
+printf '%s\n' "\$\$" > "\$runner_pid_file"
+trap 'rm -f "\$runner_pid_file"' EXIT
+
+while true; do
+    if [ -f "\$stop_marker" ]; then
+        rm -f "\$stop_marker"
+        echo "Server stopped by request."
+        break
+    fi
+    java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
+    exit_code=\$?
+    if [ -f "\$stop_marker" ]; then
+        rm -f "\$stop_marker"
+        echo "Server stopped by request."
+        break
+    fi
+    echo "Server exited with status \$exit_code; restarting in 10 seconds."
+    sleep 10
+done
+EOF
         chmod +x start.sh
+        chmod +x run-server.sh
         echo "[mcs] Generated start.sh for '$server_name'."
         ;;
     attach|mount)
@@ -75,9 +275,211 @@ EOF
     stop)
         require_server "$@"
         server_name="$2"
+        stop_marker="$HOME/Documents/$server_name/.mcs-stop"
+        if [ ! -d "$HOME/Documents/$server_name" ]; then
+            echo "[mcs] Server directory not found: $HOME/Documents/$server_name" >&2
+            exit 1
+        fi
         echo "[mcs] Sending stop command to '$server_name'..."
-        screen -S "$server_name" -X stuff 'stop\r'
+        touch "$stop_marker"
+        if ! screen -S "$server_name" -X stuff 'stop\r'; then
+            rm -f "$stop_marker"
+            echo "[mcs] Could not send stop command to '$server_name'." >&2
+            exit 1
+        fi
         echo "[mcs] Stop command sent to '$server_name'."
+        ;;
+    restart)
+        require_server "$@"
+        server_name="$2"
+        runner_pid_file="$HOME/Documents/$server_name/.mcs-runner.pid"
+        if [ ! -f "$runner_pid_file" ]; then
+            echo "[mcs] Server '$server_name' is not running; starting it..."
+            sleep 1
+            "$script_path" start "$server_name"
+            exit
+        fi
+        runner_pid="$(cat "$runner_pid_file")"
+        if ! [[ "$runner_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$runner_pid" 2>/dev/null; then
+            rm -f "$runner_pid_file"
+            echo "[mcs] Server '$server_name' is not running; starting it..."
+            sleep 1
+            "$script_path" start "$server_name"
+            exit
+        fi
+        "$script_path" stop "$server_name"
+        for ((waited = 0; waited < 120; waited++)); do
+            if [ ! -f "$runner_pid_file" ]; then
+                break
+            fi
+            runner_pid="$(cat "$runner_pid_file")"
+            if ! kill -0 "$runner_pid" 2>/dev/null; then
+                rm -f "$runner_pid_file"
+                break
+            fi
+            sleep 1
+        done
+        if [ -f "$runner_pid_file" ]; then
+            echo "[mcs] Timed out waiting for '$server_name' to stop." >&2
+            exit 1
+        fi
+        sleep 1
+        echo "[mcs] Restarting '$server_name'..."
+        "$script_path" start "$server_name"
+        ;;
+    schedule|cron)
+        if ! command -v crontab >/dev/null 2>&1; then
+            echo "[mcs] The crontab command is required to manage scheduled jobs." >&2
+            exit 1
+        fi
+        if ! cron_load; then
+            exit 1
+        fi
+
+        cron_action="${2:-}"
+        case "$cron_action" in
+            list)
+                if [ "$#" -ne 2 ]; then
+                    usage >&2
+                    exit 1
+                fi
+                managed_jobs="$(printf '%s\n' "$current_crontab" | awk '$NF ~ /^#mcs-job=/')"
+                if [ -z "$managed_jobs" ]; then
+                    echo "[mcs] No managed scheduled jobs found."
+                else
+                    echo "[mcs] Managed scheduled jobs:"
+                    printf '%s\n' "$managed_jobs" |
+                        awk '$NF ~ /^#mcs-job=/ { id = $NF; sub(/^#mcs-job=/, "", id); sub(/[[:space:]]+#mcs-job=[^[:space:]]+$/, ""); print "  " id ": " $0 }'
+                fi
+                ;;
+            add|edit)
+                if [ "$cron_action" = "add" ]; then
+                    case "${5:-}" in
+                        start|stop|restart)
+                            if [ "$#" -lt 6 ]; then
+                                usage >&2
+                                exit 1
+                            fi
+                            job_id="$3"
+                            server_name="$4"
+                            job_action="$5"
+                            schedule_preset="$6"
+                            schedule_parameters=("${@:7}")
+                            ;;
+                        *)
+                            if [ "$#" -lt 5 ]; then
+                                usage >&2
+                                exit 1
+                            fi
+                            job_id=""
+                            server_name="$3"
+                            job_action="$4"
+                            schedule_preset="$5"
+                            schedule_parameters=("${@:6}")
+                            ;;
+                    esac
+                else
+                    if [ "$#" -lt 6 ]; then
+                        usage >&2
+                        exit 1
+                    fi
+                    job_id="$3"
+                    server_name="$4"
+                    job_action="$5"
+                    schedule_preset="$6"
+                    schedule_parameters=("${@:7}")
+                fi
+
+                if [ -n "$job_id" ] && ! [[ "$job_id" =~ ^[[:alnum:]_.-]+$ ]]; then
+                    echo "[mcs] Job ID may contain only letters, numbers, dot, underscore, and dash." >&2
+                    exit 1
+                fi
+                if ! [[ "$server_name" =~ ^[[:alnum:]_. -]+$ ]]; then
+                    echo "[mcs] Server name may contain only letters, numbers, spaces, dot, underscore, and dash." >&2
+                    exit 1
+                fi
+                if [ "$server_name" = "." ] || [ "$server_name" = ".." ]; then
+                    echo "[mcs] Invalid server name: $server_name" >&2
+                    exit 1
+                fi
+                if [ ! -d "$HOME/Documents/$server_name" ]; then
+                    echo "[mcs] Server directory not found: $HOME/Documents/$server_name" >&2
+                    exit 1
+                fi
+                case "$job_action" in
+                    start|stop|restart) ;;
+                    *)
+                        echo "[mcs] Scheduled action must be start, stop, or restart." >&2
+                        exit 1
+                        ;;
+                esac
+
+                build_cron_schedule "$schedule_preset" "${schedule_parameters[@]}"
+                if [ "$cron_action" = "add" ] && [ -z "$job_id" ]; then
+                    server_slug="${server_name// /-}"
+                    job_id="${server_slug}-${job_action}-$(date +%Y%m%d%H%M%S)-${RANDOM}"
+                    marker="#mcs-job=$job_id"
+                    while cron_has_marker "$marker"; do
+                        job_id="${job_id}-${RANDOM}"
+                        marker="#mcs-job=$job_id"
+                    done
+                else
+                    marker="#mcs-job=$job_id"
+                    if cron_has_marker "$marker"; then
+                        if [ "$cron_action" = "add" ]; then
+                            echo "[mcs] Scheduled job '$job_id' already exists; use edit to change it." >&2
+                            exit 1
+                        fi
+                        job_exists=true
+                    else
+                        job_exists=false
+                    fi
+                fi
+                if [ "$cron_action" = "edit" ] && [ "$job_exists" = false ]; then
+                    echo "[mcs] Scheduled job '$job_id' was not found." >&2
+                    exit 1
+                fi
+
+                script_argument="$(printf '%q' "$script_path")"
+                server_argument="$(printf '%q' "$server_name")"
+                path_argument="$(printf '%q' "$PATH")"
+                home_argument="$(printf '%q' "$HOME")"
+                log_argument="$(printf '%q' "$HOME/.mcs-cron.log")"
+                cron_entry="$cron_expression PATH=$path_argument HOME=$home_argument $script_argument $job_action $server_argument >> $log_argument 2>&1 $marker"
+                if cron_write "$marker" "$cron_entry"; then
+                    if [ "$cron_action" = "add" ]; then
+                        echo "[mcs] Added scheduled job '$job_id'."
+                    else
+                        echo "[mcs] Updated scheduled job '$job_id'."
+                    fi
+                else
+                    echo "[mcs] Failed to save scheduled job '$job_id'." >&2
+                    exit 1
+                fi
+                ;;
+            remove)
+                if [ "$#" -ne 3 ] || ! [[ "$3" =~ ^[[:alnum:]_.-]+$ ]]; then
+                    usage >&2
+                    exit 1
+                fi
+                job_id="$3"
+                marker="#mcs-job=$job_id"
+                if ! cron_has_marker "$marker"; then
+                    echo "[mcs] Scheduled job '$job_id' was not found." >&2
+                    exit 1
+                fi
+                if cron_write "$marker" ""; then
+                    echo "[mcs] Removed scheduled job '$job_id'."
+                else
+                    echo "[mcs] Failed to remove scheduled job '$job_id'." >&2
+                    exit 1
+                fi
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
         ;;
     upgrade)
         require_server "$@"
@@ -99,7 +501,7 @@ EOF
             fi
             shift 2
             echo "[mcs] Resolving Modrinth project '$2' for the requested servers..."
-            exec "$0" modrinth-install "$@"
+            exec "$script_path" modrinth-install "$@"
         fi
 
         if [ "$#" -lt 4 ]; then
