@@ -28,8 +28,8 @@ Usage:
   mcs paper disable <server>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
-  mcs plugin --modrinth <project-slug> <server> <loader> [<server> <loader> ...]
-  mcs plugin --modrinth <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
+  mcs plugin --modrinth [--ignore-minecraft-version] <project-slug> <server> <loader> [<server> <loader> ...]
+  mcs plugin --modrinth [--ignore-minecraft-version] <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
   mcs modrinth-update [--all-releases] <minecraft-version> <server> [server ...]
   mcs modrinth-update [--all-releases] --from-start <server> [server ...]
   mcs up
@@ -637,12 +637,25 @@ EOF
                 exit 1
             fi
             shift 2
+            ignore_minecraft_version=""
+            if [ "${1:-}" = "--ignore-minecraft-version" ]; then
+                ignore_minecraft_version="--ignore-minecraft-version"
+                shift
+            fi
+            if [ "$#" -lt 3 ]; then
+                usage >&2
+                exit 1
+            fi
             if [ $(($# % 2)) -eq 0 ]; then
                 project_slug="$2"
             else
                 project_slug="$1"
             fi
             echo "[mcs] Resolving Modrinth project '$project_slug' for the requested servers..."
+            if [ -n "$ignore_minecraft_version" ]; then
+                exec "$script_path" modrinth-install \
+                    "$ignore_minecraft_version" "$@"
+            fi
             exec "$script_path" modrinth-install "$@"
         fi
 
@@ -967,7 +980,15 @@ def update_plugin(path, minecraft_version, cache, include_prereleases):
     return "updated"
 
 
-def install_project(plugin_version, project_slug, targets):
+def install_project(
+    plugin_version, project_slug, targets, ignore_minecraft_version=False
+):
+    if ignore_minecraft_version:
+        print(
+            "Warning: ignoring Minecraft-version compatibility metadata; "
+            "loader compatibility is still required."
+        )
+
     versions = get_json(
         f"{API}/project/{quote(project_slug, safe='')}/version"
     )
@@ -983,9 +1004,11 @@ def install_project(plugin_version, project_slug, targets):
         plugin_dir = Path.home() / "Documents" / server / "plugins"
         if not plugin_dir.is_dir():
             raise SystemExit(f"Plugin directory not found: {plugin_dir}")
-        minecraft_version = read_minecraft_version(
-            Path.home() / "Documents" / server / "start.sh"
-        )
+        minecraft_version = None
+        if not ignore_minecraft_version:
+            minecraft_version = read_minecraft_version(
+                Path.home() / "Documents" / server / "start.sh"
+            )
 
         compatible = [
             version for version in versions
@@ -993,8 +1016,11 @@ def install_project(plugin_version, project_slug, targets):
                 plugin_version is None
                 or matches_plugin_version(version, plugin_version)
             )
-            and supports_minecraft_version(
-                version.get("game_versions", []), minecraft_version
+            and (
+                ignore_minecraft_version
+                or supports_minecraft_version(
+                    version.get("game_versions", []), minecraft_version
+                )
             )
             and loader in version.get("loaders", [])
         ]
@@ -1002,6 +1028,11 @@ def install_project(plugin_version, project_slug, targets):
             requested_version = (
                 f" {plugin_version}" if plugin_version is not None else ""
             )
+            if ignore_minecraft_version:
+                raise SystemExit(
+                    f"No {loader}-compatible version of {project_slug}"
+                    f"{requested_version} was found"
+                )
             raise SystemExit(
                 f"No compatible {loader} version of {project_slug}"
                 f"{requested_version} supports Minecraft {minecraft_version}"
@@ -1057,11 +1088,18 @@ def main():
         return
 
     if mode == "modrinth-install":
+        ignore_minecraft_version = bool(
+            args and args[0] == "--ignore-minecraft-version"
+        )
+        if ignore_minecraft_version:
+            args = args[1:]
         if len(args) < 3:
             raise SystemExit(
-                "Usage: mcs plugin --modrinth <project-slug> <server> "
+                "Usage: mcs plugin --modrinth [--ignore-minecraft-version] "
+                "<project-slug> <server> "
                 "<loader> [<server> <loader> ...] or "
-                "mcs plugin --modrinth <plugin-version> <project-slug> "
+                "mcs plugin --modrinth [--ignore-minecraft-version] "
+                "<plugin-version> <project-slug> "
                 "<server> <loader> [<server> <loader> ...]"
             )
         if len(args) % 2 == 0:
@@ -1070,7 +1108,9 @@ def main():
             plugin_version = None
             project_slug, *target_args = args
         targets = list(zip(target_args[::2], target_args[1::2]))
-        install_project(plugin_version, project_slug, targets)
+        install_project(
+            plugin_version, project_slug, targets, ignore_minecraft_version
+        )
         return
 
     if mode != "modrinth-update":
