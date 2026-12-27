@@ -24,6 +24,8 @@ Usage:
   mcs schedule add <server> <start|stop|restart> weekly <MON-SUN> <HH:MM>
   mcs schedule edit <job-id> <server> <start|stop|restart> <preset> [details]
   mcs schedule remove <job-id>
+  mcs paper enable <server>
+  mcs paper disable <server>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
   mcs plugin --modrinth <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
@@ -161,6 +163,15 @@ case "$command_name" in
         fi
         if [ ! -x "$server_directory/run-server.sh" ]; then
             echo "[mcs] WARNING: Auto-restart is not configured for '$server_name'; run mcs gen for this server." >&2
+        fi
+
+        if [ -f "$server_directory/.mcs-paper-auto-update" ]; then
+            echo "[mcs] Updating Paper for '$server_name'..."
+            if "$script_path" paper-update "$server_name"; then
+                echo "[mcs] Paper update check completed for '$server_name'."
+            else
+                echo "[mcs] WARNING: Paper update failed; continuing with the existing server jar." >&2
+            fi
         fi
 
         echo "[mcs] Updating Modrinth plugins for '$server_name'..."
@@ -494,6 +505,43 @@ EOF
         wget -O server.jar "$3"
         echo "[mcs] Server jar updated for '$server_name'."
         ;;
+    paper)
+        if [ "$#" -ne 3 ]; then
+            usage >&2
+            exit 1
+        fi
+        paper_action="$2"
+        server_name="$3"
+        if ! [[ "$server_name" =~ $server_name_pattern ]] ||
+            [ "$server_name" = "." ] || [ "$server_name" = ".." ]; then
+            echo "[mcs] Invalid server name: $server_name" >&2
+            exit 1
+        fi
+        server_directory="$HOME/Documents/$server_name"
+        if [ ! -d "$server_directory" ]; then
+            echo "[mcs] Server directory not found: $server_directory" >&2
+            exit 1
+        fi
+        paper_marker="$server_directory/.mcs-paper-auto-update"
+        case "$paper_action" in
+            enable)
+                touch "$paper_marker"
+                echo "[mcs] Automatic Paper updates enabled for '$server_name' on mcs start."
+                ;;
+            disable)
+                if [ -f "$paper_marker" ]; then
+                    rm -f "$paper_marker"
+                    echo "[mcs] Automatic Paper updates disabled for '$server_name'."
+                else
+                    echo "[mcs] Automatic Paper updates are not enabled for '$server_name'."
+                fi
+                ;;
+            *)
+                usage >&2
+                exit 1
+                ;;
+        esac
+        ;;
     plugin)
         if [ "${2:-}" = "--modrinth" ]; then
             if [ "$#" -lt 6 ] || [ $((($# - 4) % 2)) -ne 0 ]; then
@@ -532,16 +580,23 @@ EOF
             echo "[mcs] Downloaded '$plugin_name' for '$server_name'."
         done
         ;;
-    modrinth-update|modrinth-install)
-        if [ "$#" -lt 3 ]; then
+    paper-update|modrinth-update|modrinth-install)
+        if [ "$command_name" = "paper-update" ]; then
+            if [ "$#" -ne 2 ]; then
+                usage >&2
+                exit 1
+            fi
+        elif [ "$#" -lt 3 ]; then
             usage >&2
             exit 1
         fi
         if ! command -v python3 >/dev/null 2>&1; then
-            echo "Modrinth commands require Python 3." >&2
+            echo "Paper and Modrinth update commands require Python 3." >&2
             exit 1
         fi
-        if [ "$command_name" = "modrinth-update" ]; then
+        if [ "$command_name" = "paper-update" ]; then
+            echo "[mcs] Checking for a Paper build update..."
+        elif [ "$command_name" = "modrinth-update" ]; then
             echo "[mcs] Checking Modrinth plugin updates..."
         else
             echo "[mcs] Installing the requested Modrinth plugin..."
@@ -575,6 +630,14 @@ MINECRAFT_VERSION_PATTERN = re.compile(
 
 def sha1_file(path):
     digest = hashlib.sha1()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
     with path.open("rb") as file:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -636,6 +699,82 @@ def matches_plugin_version(version, requested_version):
     return bool(
         re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", requested)
         and actual.startswith(requested + "-")
+    )
+
+
+def update_paper(server):
+    server_directory = Path.home() / "Documents" / server
+    minecraft_version = read_minecraft_version(server_directory / "start.sh")
+    builds = get_json(
+        "https://fill.papermc.io/v3/projects/paper/versions/"
+        f"{quote(minecraft_version, safe='')}/builds"
+    )
+    if not isinstance(builds, list):
+        message = (
+            builds.get("message", "unexpected response from PaperMC")
+            if isinstance(builds, dict)
+            else "unexpected response from PaperMC"
+        )
+        raise RuntimeError(f"Could not list Paper builds: {message}")
+
+    available_builds = [
+        build for build in builds
+        if build.get("channel") in ("STABLE", "BETA", "ALPHA")
+        and build.get("downloads", {}).get("server:default", {}).get("url")
+    ]
+    latest = None
+    for channel in ("STABLE", "BETA", "ALPHA"):
+        candidates = [
+            build for build in available_builds
+            if build.get("channel") == channel
+        ]
+        if candidates:
+            latest = max(candidates, key=lambda build: build["id"])
+            break
+    if latest is None:
+        raise RuntimeError(
+            f"No Paper builds are available for Minecraft {minecraft_version}"
+        )
+
+    channel = latest["channel"]
+    download = latest["downloads"]["server:default"]
+    expected_hash = download.get("checksums", {}).get("sha256")
+    if not expected_hash:
+        raise RuntimeError(f"Paper build {latest['id']} has no SHA-256 checksum")
+
+    jar_path = server_directory / "server.jar"
+    if jar_path.is_file() and sha256_file(jar_path).lower() == expected_hash.lower():
+        print(
+            f"Paper is up to date: Minecraft {minecraft_version}, "
+            f"build {latest['id']} ({channel})"
+        )
+        return
+
+    request = Request(download["url"], headers={"User-Agent": USER_AGENT})
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=".server.jar.", suffix=".tmp", dir=str(server_directory)
+    )
+    try:
+        with os.fdopen(file_descriptor, "wb") as output, \
+                urlopen(request, timeout=60) as response:
+            shutil.copyfileobj(response, output)
+
+        temporary_path = Path(temporary_name)
+        if sha256_file(temporary_path).lower() != expected_hash.lower():
+            raise RuntimeError(
+                f"SHA-256 verification failed for Paper build {latest['id']}"
+            )
+
+        mode = stat.S_IMODE(jar_path.stat().st_mode) if jar_path.exists() else 0o644
+        os.chmod(temporary_path, mode)
+        os.replace(temporary_path, jar_path)
+    finally:
+        if os.path.exists(temporary_name):
+            os.unlink(temporary_name)
+
+    print(
+        f"Updated Paper for '{server}' to Minecraft {minecraft_version}, "
+        f"build {latest['id']} ({channel})"
     )
 
 
@@ -795,6 +934,12 @@ def install_project(plugin_version, project_slug, targets):
 
 def main():
     mode, *args = sys.argv[1:]
+    if mode == "paper-update":
+        if len(args) != 1:
+            raise SystemExit("Usage: mcs paper enable|disable <server>")
+        update_paper(args[0])
+        return
+
     if mode == "modrinth-install":
         if len(args) < 4 or len(args[2:]) % 2:
             raise SystemExit(
