@@ -28,13 +28,9 @@ case "$command_name" in
     start)
         require_server "$@"
         server_name="$2"
-        min_memory="${3:-1G}"
-        max_memory="${4:-2G}"
-
+        
         cd "$HOME/Documents/$server_name"
-        screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
-        screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
-        screen -ls
+        ./start.sh
         ;;
     gen)
         require_server "$@"
