@@ -398,6 +398,21 @@ EOF
             echo "[mcs] Server '$server_name' has a live runner PID but no screen session; refusing to restart it." >&2
             exit 1
         fi
+        echo "[mcs] Broadcasting restart notice to '$server_name'..."
+        broadcast_failed=0
+        while IFS= read -r screen_session; do
+            [ -n "$screen_session" ] || continue
+            if ! screen -S "$screen_session" -X stuff \
+                'say Server restarting in 5 seconds.\r'; then
+                broadcast_failed=1
+            fi
+        done <<< "$screen_sessions"
+        if [ "$broadcast_failed" -ne 0 ]; then
+            echo "[mcs] Could not broadcast the restart notice; server was not stopped." >&2
+            exit 1
+        fi
+        echo "[mcs] Waiting 5 seconds before stopping '$server_name'..."
+        sleep 5
         "$script_path" stop "$server_name"
         for ((waited = 0; waited < 120; waited++)); do
             runner_is_running=0
