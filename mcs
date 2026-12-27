@@ -740,8 +740,7 @@ def install_project(plugin_version, project_slug, targets):
 
         compatible = [
             version for version in versions
-            if version.get("version_type") == "release"
-            and matches_plugin_version(version, plugin_version)
+            if matches_plugin_version(version, plugin_version)
             and supports_minecraft_version(
                 version.get("game_versions", []), minecraft_version
             )
@@ -749,7 +748,7 @@ def install_project(plugin_version, project_slug, targets):
         ]
         if not compatible:
             raise SystemExit(
-                f"No stable {loader} release of {project_slug} version "
+                f"No compatible {loader} version of {project_slug} "
                 f"{plugin_version} supports Minecraft {minecraft_version}"
             )
 
@@ -788,7 +787,10 @@ def install_project(plugin_version, project_slug, targets):
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)
 
-        print(f"Installed {project_slug} {latest['version_number']} for {server} ({loader})")
+        print(
+            f"Installed {project_slug} {latest['version_number']} "
+            f"({latest['version_type']}) for {server} ({loader})"
+        )
 
 
 def main():
