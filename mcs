@@ -1,24 +1,100 @@
 #!/bin/bash
 
-cd ~/Documents/$2
+set -e
 
-if [ "$1" == "start" ]; then # start server and and automaticaly stop old server
-    screen -S $2 -X stuff 'stop\r'
-    screen -dmS $2 java -Xms$3 -Xmx$4 -jar server.jar
-    screen -ls
-elif [ "$1" == "mount" ]; then # attach to screen
-    screen -r $2
-elif [ "$1" == "stop" ]; then
-    screen -S $2 -X stuff 'stop\r'
-    screen -ls
-elif [ "$1" == "upgrade" ]; then
-    wget -O "server.jar" "$3"
-elif [ "$1" == "plugin" ]; then
-    cd plugins
-    wget -O "$3.jar" "$4"
-elif [ "$1" == "up" ]; then
-    cd ~/bin/
-    rm mcs
-    wget -O mcs https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
-    chmod +x mcs
-fi
+command_name="${1:-}"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  mcs start <server> [min-memory] [max-memory]
+  mcs gen <server> [min-memory] [max-memory]
+  mcs attach|mount <server>
+  mcs stop <server>
+  mcs upgrade <server> <jar-url>
+  mcs plugin <server> <plugin-name> <plugin-url>
+  mcs up
+EOF
+}
+
+require_server() {
+    if [ -z "${2:-}" ]; then
+        usage >&2
+        exit 1
+    fi
+}
+
+case "$command_name" in
+    start)
+        require_server "$@"
+        server_name="$2"
+        min_memory="${3:-1G}"
+        max_memory="${4:-2G}"
+
+        cd "$HOME/Documents/$server_name"
+        screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
+        screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
+        screen -ls
+        ;;
+    gen)
+        require_server "$@"
+        server_name="$2"
+        min_memory="${3:-1G}"
+        max_memory="${4:-2G}"
+
+        cd "$HOME/Documents/$server_name"
+        cat > start.sh <<EOF
+#!/bin/bash
+set -euo pipefail
+
+screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
+screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
+screen -ls
+EOF
+        chmod +x start.sh
+        ;;
+    attach|mount)
+        require_server "$@"
+        server_name="$2"
+        screen -r "$server_name"
+        ;;
+    stop)
+        require_server "$@"
+        server_name="$2"
+        screen -S "$server_name" -X stuff 'stop\r'
+        screen -ls
+        ;;
+    upgrade)
+        require_server "$@"
+        if [ -z "${3:-}" ]; then
+            usage >&2
+            exit 1
+        fi
+        server_name="$2"
+        cd "$HOME/Documents/$server_name"
+        wget -O server.jar "$3"
+        ;;
+    plugin)
+        require_server "$@"
+        if [ -z "${3:-}" ] || [ -z "${4:-}" ]; then
+            usage >&2
+            exit 1
+        fi
+        server_name="$2"
+        plugin_name="$3"
+        plugin_url="$4"
+        cd "$HOME/Documents/$server_name/plugins"
+        wget -O "${plugin_name}.jar" "$plugin_url"
+        ;;
+    up)
+        mkdir -p "$HOME/bin"
+        cd "$HOME/bin"
+        wget -O mcs.new https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
+        chmod +x mcs.new
+        mv -f mcs.new mcs
+        ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
+esac
