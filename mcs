@@ -33,7 +33,9 @@ case "$command_name" in
         server_name="$2"
 
         cd "$HOME/Documents/$server_name"
+        echo "[mcs] Starting server '$server_name'..."
         ./start.sh
+        echo "[mcs] Start script finished for '$server_name'."
         ;;
     gen)
         require_server "$@"
@@ -48,6 +50,7 @@ case "$command_name" in
         minecraft_version_assignment=$(printf '%q' "$minecraft_version")
 
         cd "$HOME/Documents/$server_name"
+        echo "[mcs] Generating start.sh for '$server_name'..."
         cat > start.sh <<EOF
 #!/bin/bash
 MINECRAFT_VERSION=$minecraft_version_assignment
@@ -55,21 +58,28 @@ MINECRAFT_VERSION=$minecraft_version_assignment
 set -euo pipefail
 
 screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
+echo "Starting server '$server_name'..."
 screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
+echo "Server start requested for '$server_name'."
 screen -ls
 EOF
         chmod +x start.sh
+        echo "[mcs] Generated start.sh for '$server_name'."
         ;;
     attach|mount)
         require_server "$@"
         server_name="$2"
+        echo "[mcs] Attaching to server '$server_name'..."
         screen -r "$server_name"
+        echo "[mcs] Detached from server '$server_name'."
         ;;
     stop)
         require_server "$@"
         server_name="$2"
+        echo "[mcs] Sending stop command to '$server_name'..."
         screen -S "$server_name" -X stuff 'stop\r'
         screen -ls
+        echo "[mcs] Stop command sent to '$server_name'."
         ;;
     upgrade)
         require_server "$@"
@@ -79,7 +89,9 @@ EOF
         fi
         server_name="$2"
         cd "$HOME/Documents/$server_name"
+        echo "[mcs] Downloading server update for '$server_name'..."
         wget -O server.jar "$3"
+        echo "[mcs] Server jar updated for '$server_name'."
         ;;
     plugin)
         if [ "${2:-}" = "--modrinth" ]; then
@@ -88,6 +100,7 @@ EOF
                 exit 1
             fi
             shift 2
+            echo "[mcs] Resolving Modrinth project '$2' for the requested servers..."
             exec "$0" modrinth-install "$@"
         fi
 
@@ -113,7 +126,9 @@ EOF
                 exit 1
             fi
             cd "$HOME/Documents/$server_name/plugins"
+            echo "[mcs] Downloading '$plugin_name' for '$server_name'..."
             wget -O "${plugin_name}.jar" "$plugin_url"
+            echo "[mcs] Downloaded '$plugin_name' for '$server_name'."
         done
         ;;
     modrinth-update|modrinth-install)
@@ -124,6 +139,11 @@ EOF
         if ! command -v python3 >/dev/null 2>&1; then
             echo "Modrinth commands require Python 3." >&2
             exit 1
+        fi
+        if [ "$command_name" = "modrinth-update" ]; then
+            echo "[mcs] Checking Modrinth plugin updates..."
+        else
+            echo "[mcs] Installing the requested Modrinth plugin..."
         fi
         shift
         python3 - "$command_name" "$@" <<'PYTHON'
@@ -373,6 +393,7 @@ def main():
     cache = {}
     counts = {"updated": 0, "current": 0, "skipped": 0}
     for server, minecraft_version in targets:
+        print(f"Checking '{server}' plugins for Minecraft {minecraft_version}...")
         plugin_dir = documents / server / "plugins"
         if not plugin_dir.is_dir():
             raise SystemExit(f"Plugin directory not found: {plugin_dir}")
@@ -394,9 +415,11 @@ PYTHON
     up)
         mkdir -p "$HOME/bin"
         cd "$HOME/bin"
+        echo "[mcs] Downloading the latest mcs script..."
         wget -O mcs.new https://raw.githubusercontent.com/tipp2278/mcs/main/mcs
         chmod +x mcs.new
         mv -f mcs.new mcs
+        echo "[mcs] Updated mcs in '$HOME/bin'."
         ;;
     *)
         usage >&2
