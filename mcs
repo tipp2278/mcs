@@ -606,6 +606,27 @@ def read_minecraft_version(start_script):
     return version
 
 
+def supports_minecraft_version(supported_versions, minecraft_version):
+    for supported in supported_versions:
+        if supported == minecraft_version:
+            return True
+
+        supported_parts = supported.split(".")
+        requested_parts = minecraft_version.split(".")
+        for index, part in enumerate(supported_parts):
+            if part.lower() in ("x", "*"):
+                if index == len(supported_parts) - 1:
+                    return requested_parts[:index] == supported_parts[:index]
+                break
+            if index >= len(requested_parts) or part != requested_parts[index]:
+                break
+        else:
+            if len(supported_parts) == len(requested_parts):
+                return True
+
+    return False
+
+
 def matches_plugin_version(version, requested_version):
     version_number = version.get("version_number", "")
     actual = version_number[1:] if version_number.startswith("v") else version_number
@@ -644,7 +665,9 @@ def update_plugin(path, minecraft_version, cache):
         cache[cache_key] = [
             version for version in versions
             if version.get("version_type") == "release"
-            and minecraft_version in version.get("game_versions", [])
+            and supports_minecraft_version(
+                version.get("game_versions", []), minecraft_version
+            )
             and installed_loaders.intersection(version.get("loaders", []))
         ]
 
@@ -719,7 +742,9 @@ def install_project(plugin_version, project_slug, targets):
             version for version in versions
             if version.get("version_type") == "release"
             and matches_plugin_version(version, plugin_version)
-            and minecraft_version in version.get("game_versions", [])
+            and supports_minecraft_version(
+                version.get("game_versions", []), minecraft_version
+            )
             and loader in version.get("loaders", [])
         ]
         if not compatible:
