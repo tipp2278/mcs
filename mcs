@@ -28,6 +28,7 @@ Usage:
   mcs paper disable <server>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
+  mcs plugin --modrinth <project-slug> <server> <loader> [<server> <loader> ...]
   mcs plugin --modrinth <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
   mcs modrinth-update [--all-releases] <minecraft-version> <server> [server ...]
   mcs modrinth-update [--all-releases] --from-start <server> [server ...]
@@ -631,12 +632,17 @@ EOF
         ;;
     plugin)
         if [ "${2:-}" = "--modrinth" ]; then
-            if [ "$#" -lt 6 ] || [ $((($# - 4) % 2)) -ne 0 ]; then
+            if [ "$#" -lt 5 ]; then
                 usage >&2
                 exit 1
             fi
             shift 2
-            echo "[mcs] Resolving Modrinth project '$2' for the requested servers..."
+            if [ $(($# % 2)) -eq 0 ]; then
+                project_slug="$2"
+            else
+                project_slug="$1"
+            fi
+            echo "[mcs] Resolving Modrinth project '$project_slug' for the requested servers..."
             exec "$script_path" modrinth-install "$@"
         fi
 
@@ -983,16 +989,22 @@ def install_project(plugin_version, project_slug, targets):
 
         compatible = [
             version for version in versions
-            if matches_plugin_version(version, plugin_version)
+            if (
+                plugin_version is None
+                or matches_plugin_version(version, plugin_version)
+            )
             and supports_minecraft_version(
                 version.get("game_versions", []), minecraft_version
             )
             and loader in version.get("loaders", [])
         ]
         if not compatible:
+            requested_version = (
+                f" {plugin_version}" if plugin_version is not None else ""
+            )
             raise SystemExit(
-                f"No compatible {loader} version of {project_slug} "
-                f"{plugin_version} supports Minecraft {minecraft_version}"
+                f"No compatible {loader} version of {project_slug}"
+                f"{requested_version} supports Minecraft {minecraft_version}"
             )
 
         latest = max(compatible, key=lambda version: version["date_published"])
@@ -1045,12 +1057,18 @@ def main():
         return
 
     if mode == "modrinth-install":
-        if len(args) < 4 or len(args[2:]) % 2:
+        if len(args) < 3:
             raise SystemExit(
-                "Usage: mcs plugin --modrinth <plugin-version> <project-slug> "
+                "Usage: mcs plugin --modrinth <project-slug> <server> "
+                "<loader> [<server> <loader> ...] or "
+                "mcs plugin --modrinth <plugin-version> <project-slug> "
                 "<server> <loader> [<server> <loader> ...]"
             )
-        plugin_version, project_slug, *target_args = args
+        if len(args) % 2 == 0:
+            plugin_version, project_slug, *target_args = args
+        else:
+            plugin_version = None
+            project_slug, *target_args = args
         targets = list(zip(target_args[::2], target_args[1::2]))
         install_project(plugin_version, project_slug, targets)
         return
