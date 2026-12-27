@@ -29,8 +29,8 @@ Usage:
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
   mcs plugin --modrinth <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
-  mcs modrinth-update <minecraft-version> <server> [server ...]
-  mcs modrinth-update --from-start <server> [server ...]
+  mcs modrinth-update [--all-releases] <minecraft-version> <server> [server ...]
+  mcs modrinth-update [--all-releases] --from-start <server> [server ...]
   mcs up
 EOF
 }
@@ -778,7 +778,7 @@ def update_paper(server):
     )
 
 
-def update_plugin(path, minecraft_version, cache):
+def update_plugin(path, minecraft_version, cache, include_prereleases):
     digest = sha1_file(path)
     try:
         installed = get_json(
@@ -792,7 +792,12 @@ def update_plugin(path, minecraft_version, cache):
 
     project_id = installed["project_id"]
     installed_loaders = PLUGIN_LOADERS.intersection(installed.get("loaders", []))
-    cache_key = (project_id, tuple(sorted(installed_loaders)), minecraft_version)
+    cache_key = (
+        project_id,
+        tuple(sorted(installed_loaders)),
+        minecraft_version,
+        include_prereleases,
+    )
     if not installed_loaders:
         print(f"Skipping {path}: installed Modrinth version has no supported plugin loader")
         return "skipped"
@@ -801,9 +806,12 @@ def update_plugin(path, minecraft_version, cache):
         versions = get_json(
             f"{API}/project/{quote(project_id, safe='')}/version"
         )
+        release_types = {"release"}
+        if include_prereleases:
+            release_types.update(("beta", "alpha"))
         cache[cache_key] = [
             version for version in versions
-            if version.get("version_type") == "release"
+            if version.get("version_type") in release_types
             and supports_minecraft_version(
                 version.get("game_versions", []), minecraft_version
             )
@@ -812,10 +820,19 @@ def update_plugin(path, minecraft_version, cache):
 
     compatible = cache[cache_key]
     if not compatible:
-        print(
-            f"Skipping {path}: no stable compatible release for Minecraft "
-            f"{minecraft_version} and loader(s) {', '.join(sorted(installed_loaders))}"
-        )
+        if include_prereleases:
+            print(
+                f"Skipping {path}: no compatible release (including beta/alpha) "
+                f"for Minecraft {minecraft_version} and loader(s) "
+                f"{', '.join(sorted(installed_loaders))}"
+            )
+        else:
+            print(
+                f"Skipping {path}: no stable compatible release for Minecraft "
+                f"{minecraft_version} and loader(s) "
+                f"{', '.join(sorted(installed_loaders))}; beta/alpha releases "
+                "are excluded. Rerun with --all-releases to include them."
+            )
         return "skipped"
 
     latest = max(compatible, key=lambda version: version["date_published"])
@@ -953,16 +970,23 @@ def main():
 
     if mode != "modrinth-update":
         raise SystemExit(
-            "Usage: mcs modrinth-update <minecraft-version> <server> [server ...] "
-            "or mcs modrinth-update --from-start <server> [server ...]"
+            "Usage: mcs modrinth-update [--all-releases] "
+            "<minecraft-version> <server> [server ...] or "
+            "mcs modrinth-update [--all-releases] --from-start <server> "
+            "[server ...]"
         )
+
+    include_prereleases = bool(args and args[0] == "--all-releases")
+    if include_prereleases:
+        args = args[1:]
 
     documents = Path.home() / "Documents"
     if args and args[0] == "--from-start":
         servers = args[1:]
         if not servers:
             raise SystemExit(
-                "Usage: mcs modrinth-update --from-start <server> [server ...]"
+                "Usage: mcs modrinth-update [--all-releases] "
+                "--from-start <server> [server ...]"
             )
         targets = [
             (
@@ -974,7 +998,8 @@ def main():
     else:
         if len(args) < 2:
             raise SystemExit(
-                "Usage: mcs modrinth-update <minecraft-version> <server> [server ...]"
+                "Usage: mcs modrinth-update [--all-releases] "
+                "<minecraft-version> <server> [server ...]"
             )
         minecraft_version, *servers = args
         targets = [(server, minecraft_version) for server in servers]
@@ -988,7 +1013,9 @@ def main():
             raise SystemExit(f"Plugin directory not found: {plugin_dir}")
         for plugin in sorted(plugin_dir.iterdir()):
             if plugin.is_file() and plugin.suffix.lower() == ".jar":
-                result = update_plugin(plugin, minecraft_version, cache)
+                result = update_plugin(
+                    plugin, minecraft_version, cache, include_prereleases
+                )
                 counts[result] += 1
 
     print(

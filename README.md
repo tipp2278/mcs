@@ -1,1 +1,1 @@
-This script lets you start, stop, and update your Minecraft servers. Run it once to see usage. The script supports auto updating plugins from modrinth.
+This script lets you start, stop, and update your Minecraft servers. Run it once to see usage. The script supports auto updating plugins from Modrinth and uses stable releases by default. To include beta and alpha versions in a manual update, use `mcs modrinth-update --all-releases --from-start <server>`.
