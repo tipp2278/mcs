@@ -8,13 +8,14 @@ usage() {
     cat <<'EOF'
 Usage:
   mcs start <server> [min-memory] [max-memory]
-  mcs gen <server> [min-memory] [max-memory]
+  mcs gen <server> [min-memory] [max-memory] [minecraft-version]
   mcs attach|mount <server>
   mcs stop <server>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
   mcs plugin --modrinth <minecraft-version> <project-slug> <server> <loader> [<server> <loader> ...]
   mcs modrinth-update <minecraft-version> <server> [server ...]
+  mcs modrinth-update --from-start <server> [server ...]
   mcs up
 EOF
 }
@@ -39,10 +40,18 @@ case "$command_name" in
         server_name="$2"
         min_memory="${3:-1G}"
         max_memory="${4:-2G}"
+        minecraft_version="${5:-}"
+        if [ -n "$minecraft_version" ] && [[ ! "$minecraft_version" =~ ^[[:alnum:]._+-]+$ ]]; then
+            echo "Invalid Minecraft version: $minecraft_version" >&2
+            exit 1
+        fi
+        minecraft_version_assignment=$(printf '%q' "$minecraft_version")
 
         cd "$HOME/Documents/$server_name"
         cat > start.sh <<EOF
 #!/bin/bash
+MINECRAFT_VERSION=$minecraft_version_assignment
+
 set -euo pipefail
 
 screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
@@ -121,6 +130,7 @@ EOF
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -137,6 +147,9 @@ PLUGIN_LOADERS = {
     "pufferfish", "purpur", "spigot", "sponge", "spongevanilla",
     "velocity", "waterfall",
 }
+MINECRAFT_VERSION_PATTERN = re.compile(
+    r"""^\s*(?:export\s+)?MINECRAFT_VERSION\s*=\s*(?:"([^"]*)"|'([^']*)'|([^#\s]+))\s*(?:#.*)?$"""
+)
 
 
 def sha1_file(path):
@@ -153,6 +166,25 @@ def get_json(url):
         return json.load(response)
 
 
+def read_minecraft_version(start_script):
+    if not start_script.is_file():
+        raise SystemExit(f"Missing start script: {start_script}")
+
+    version = None
+    with start_script.open("r", encoding="utf-8") as script:
+        for line in script:
+            match = MINECRAFT_VERSION_PATTERN.match(line)
+            if match:
+                version = next(value for value in match.groups() if value is not None)
+
+    if not version or "$" in version:
+        raise SystemExit(
+            f"Set a literal MINECRAFT_VERSION in {start_script}, "
+            'for example: MINECRAFT_VERSION="1.21.8"'
+        )
+    return version
+
+
 def update_plugin(path, minecraft_version, cache):
     digest = sha1_file(path)
     try:
@@ -167,7 +199,7 @@ def update_plugin(path, minecraft_version, cache):
 
     project_id = installed["project_id"]
     installed_loaders = PLUGIN_LOADERS.intersection(installed.get("loaders", []))
-    cache_key = (project_id, tuple(sorted(installed_loaders)))
+    cache_key = (project_id, tuple(sorted(installed_loaders)), minecraft_version)
     if not installed_loaders:
         print(f"Skipping {path}: installed Modrinth version has no supported plugin loader")
         return "skipped"
@@ -310,15 +342,38 @@ def main():
         install_project(minecraft_version, project_slug, targets)
         return
 
-    if mode != "modrinth-update" or len(args) < 2:
+    if mode != "modrinth-update":
         raise SystemExit(
-            "Usage: mcs modrinth-update <minecraft-version> <server> [server ...]"
+            "Usage: mcs modrinth-update <minecraft-version> <server> [server ...] "
+            "or mcs modrinth-update --from-start <server> [server ...]"
         )
-    minecraft_version, *servers = args
+
+    documents = Path.home() / "Documents"
+    if args and args[0] == "--from-start":
+        servers = args[1:]
+        if not servers:
+            raise SystemExit(
+                "Usage: mcs modrinth-update --from-start <server> [server ...]"
+            )
+        targets = [
+            (
+                server,
+                read_minecraft_version(documents / server / "start.sh"),
+            )
+            for server in servers
+        ]
+    else:
+        if len(args) < 2:
+            raise SystemExit(
+                "Usage: mcs modrinth-update <minecraft-version> <server> [server ...]"
+            )
+        minecraft_version, *servers = args
+        targets = [(server, minecraft_version) for server in servers]
+
     cache = {}
     counts = {"updated": 0, "current": 0, "skipped": 0}
-    for server in servers:
-        plugin_dir = Path.home() / "Documents" / server / "plugins"
+    for server, minecraft_version in targets:
+        plugin_dir = documents / server / "plugins"
         if not plugin_dir.is_dir():
             raise SystemExit(f"Plugin directory not found: {plugin_dir}")
         for plugin in sorted(plugin_dir.iterdir()):
