@@ -26,7 +26,7 @@ Usage:
   mcs schedule remove <job-id>
   mcs upgrade <server> <jar-url>
   mcs plugin <server> [server ...] <plugin-name> <plugin-url>
-  mcs plugin --modrinth <minecraft-version> <project-slug> <server> <loader> [<server> <loader> ...]
+  mcs plugin --modrinth <plugin-version> <project-slug> <server> <loader> [<server> <loader> ...]
   mcs modrinth-update <minecraft-version> <server> [server ...]
   mcs modrinth-update --from-start <server> [server ...]
   mcs up
@@ -606,6 +606,18 @@ def read_minecraft_version(start_script):
     return version
 
 
+def matches_plugin_version(version, requested_version):
+    version_number = version.get("version_number", "")
+    actual = version_number[1:] if version_number.startswith("v") else version_number
+    requested = requested_version[1:] if requested_version.startswith("v") else requested_version
+    if actual == requested:
+        return True
+    return bool(
+        re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", requested)
+        and actual.startswith(requested + "-")
+    )
+
+
 def update_plugin(path, minecraft_version, cache):
     digest = sha1_file(path)
     try:
@@ -683,7 +695,7 @@ def update_plugin(path, minecraft_version, cache):
     return "updated"
 
 
-def install_project(minecraft_version, project_slug, targets):
+def install_project(plugin_version, project_slug, targets):
     versions = get_json(
         f"{API}/project/{quote(project_slug, safe='')}/version"
     )
@@ -699,17 +711,21 @@ def install_project(minecraft_version, project_slug, targets):
         plugin_dir = Path.home() / "Documents" / server / "plugins"
         if not plugin_dir.is_dir():
             raise SystemExit(f"Plugin directory not found: {plugin_dir}")
+        minecraft_version = read_minecraft_version(
+            Path.home() / "Documents" / server / "start.sh"
+        )
 
         compatible = [
             version for version in versions
             if version.get("version_type") == "release"
+            and matches_plugin_version(version, plugin_version)
             and minecraft_version in version.get("game_versions", [])
             and loader in version.get("loaders", [])
         ]
         if not compatible:
             raise SystemExit(
-                f"No stable {loader} release for {project_slug} supports "
-                f"Minecraft {minecraft_version}"
+                f"No stable {loader} release of {project_slug} version "
+                f"{plugin_version} supports Minecraft {minecraft_version}"
             )
 
         latest = max(compatible, key=lambda version: version["date_published"])
@@ -755,12 +771,12 @@ def main():
     if mode == "modrinth-install":
         if len(args) < 4 or len(args[2:]) % 2:
             raise SystemExit(
-                "Usage: mcs plugin --modrinth <minecraft-version> <project-slug> "
+                "Usage: mcs plugin --modrinth <plugin-version> <project-slug> "
                 "<server> <loader> [<server> <loader> ...]"
             )
-        minecraft_version, project_slug, *target_args = args
+        plugin_version, project_slug, *target_args = args
         targets = list(zip(target_args[::2], target_args[1::2]))
-        install_project(minecraft_version, project_slug, targets)
+        install_project(plugin_version, project_slug, targets)
         return
 
     if mode != "modrinth-update":
