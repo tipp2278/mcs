@@ -61,7 +61,6 @@ screen -S "$server_name" -X stuff 'stop\r' 2>/dev/null || true
 echo "Starting server '$server_name'..."
 screen -dmS "$server_name" java "-Xms$min_memory" "-Xmx$max_memory" -jar server.jar
 echo "Server start requested for '$server_name'."
-screen -ls
 EOF
         chmod +x start.sh
         echo "[mcs] Generated start.sh for '$server_name'."
@@ -78,7 +77,6 @@ EOF
         server_name="$2"
         echo "[mcs] Sending stop command to '$server_name'..."
         screen -S "$server_name" -X stuff 'stop\r'
-        screen -ls
         echo "[mcs] Stop command sent to '$server_name'."
         ;;
     upgrade)
