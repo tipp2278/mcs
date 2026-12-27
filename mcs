@@ -92,6 +92,36 @@ cron_write() {
     return 1
 }
 
+screen_sessions_for() {
+    local server_name="$1"
+    local screen_list
+    local screen_status=0
+
+    screen_list="$(screen -ls 2>&1)" || screen_status=$?
+    if [ "$screen_status" -ne 0 ]; then
+        case "$screen_list" in
+            *"No Sockets found"*) return 0 ;;
+            *)
+                printf '%s\n' "$screen_list" >&2
+                return "$screen_status"
+                ;;
+        esac
+    fi
+
+    printf '%s\n' "$screen_list" | awk -v server_name="$server_name" '
+        /^[[:space:]]*[0-9]+\./ {
+            session_id = $0
+            sub(/^[[:space:]]*/, "", session_id)
+            sub(/[[:space:]]+\(.*/, "", session_id)
+            name = session_id
+            sub(/^[0-9]+\./, "", name)
+            if (name == server_name) {
+                print session_id
+            }
+        }
+    '
+}
+
 build_cron_schedule() {
     preset="$1"
     shift
@@ -166,6 +196,14 @@ case "$command_name" in
                 exit 1
             fi
             rm -f "$runner_pid_file"
+        fi
+        if ! screen_sessions="$(screen_sessions_for "$server_name")"; then
+            echo "[mcs] Could not check screen sessions for '$server_name'." >&2
+            exit 1
+        fi
+        if [ -n "$screen_sessions" ]; then
+            echo "[mcs] Server '$server_name' is already running in screen." >&2
+            exit 1
         fi
         if [ ! -x "$server_directory/run-server.sh" ]; then
             echo "[mcs] WARNING: Auto-restart is not configured for '$server_name'; run mcs gen for this server." >&2
@@ -302,9 +340,24 @@ EOF
             echo "[mcs] Server directory not found: $HOME/Documents/$server_name" >&2
             exit 1
         fi
+        if ! screen_sessions="$(screen_sessions_for "$server_name")"; then
+            echo "[mcs] Could not check screen sessions for '$server_name'." >&2
+            exit 1
+        fi
+        if [ -z "$screen_sessions" ]; then
+            echo "[mcs] No screen session found for '$server_name'." >&2
+            exit 1
+        fi
         echo "[mcs] Sending stop command to '$server_name'..."
         touch "$stop_marker"
-        if ! screen -S "$server_name" -X stuff 'stop\r'; then
+        stop_failed=0
+        while IFS= read -r screen_session; do
+            [ -n "$screen_session" ] || continue
+            if ! screen -S "$screen_session" -X stuff 'stop\r'; then
+                stop_failed=1
+            fi
+        done <<< "$screen_sessions"
+        if [ "$stop_failed" -ne 0 ]; then
             rm -f "$stop_marker"
             echo "[mcs] Could not send stop command to '$server_name'." >&2
             exit 1
@@ -321,33 +374,51 @@ EOF
             fi
         done
         runner_pid_file="$HOME/Documents/$server_name/.mcs-runner.pid"
-        if [ ! -f "$runner_pid_file" ]; then
+        runner_is_running=0
+        if [ -f "$runner_pid_file" ]; then
+            runner_pid="$(cat "$runner_pid_file")"
+            if [[ "$runner_pid" =~ ^[0-9]+$ ]] && kill -0 "$runner_pid" 2>/dev/null; then
+                runner_is_running=1
+            else
+                rm -f "$runner_pid_file"
+            fi
+        fi
+        if ! screen_sessions="$(screen_sessions_for "$server_name")"; then
+            echo "[mcs] Could not check screen sessions for '$server_name'." >&2
+            exit 1
+        fi
+        if [ "$runner_is_running" -eq 0 ] && [ -z "$screen_sessions" ]; then
             echo "[mcs] Server '$server_name' is not running; starting it..."
             sleep 1
             "$script_path" start "${start_args[@]}"
             exit
         fi
-        runner_pid="$(cat "$runner_pid_file")"
-        if ! [[ "$runner_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$runner_pid" 2>/dev/null; then
-            rm -f "$runner_pid_file"
-            echo "[mcs] Server '$server_name' is not running; starting it..."
-            sleep 1
-            "$script_path" start "${start_args[@]}"
-            exit
+        if [ -z "$screen_sessions" ]; then
+            echo "[mcs] Server '$server_name' has a live runner PID but no screen session; refusing to restart it." >&2
+            exit 1
         fi
         "$script_path" stop "$server_name"
         for ((waited = 0; waited < 120; waited++)); do
-            if [ ! -f "$runner_pid_file" ]; then
-                break
+            runner_is_running=0
+            if [ -f "$runner_pid_file" ]; then
+                runner_pid="$(cat "$runner_pid_file")"
+                if [[ "$runner_pid" =~ ^[0-9]+$ ]] && kill -0 "$runner_pid" 2>/dev/null; then
+                    runner_is_running=1
+                else
+                    rm -f "$runner_pid_file"
+                fi
             fi
-            runner_pid="$(cat "$runner_pid_file")"
-            if ! kill -0 "$runner_pid" 2>/dev/null; then
+            if ! screen_sessions="$(screen_sessions_for "$server_name")"; then
+                echo "[mcs] Could not check screen sessions for '$server_name' while waiting for it to stop." >&2
+                exit 1
+            fi
+            if [ "$runner_is_running" -eq 0 ] && [ -z "$screen_sessions" ]; then
                 rm -f "$runner_pid_file"
                 break
             fi
             sleep 1
         done
-        if [ -f "$runner_pid_file" ]; then
+        if [ "$runner_is_running" -eq 1 ] || [ -n "$screen_sessions" ]; then
             echo "[mcs] Timed out waiting for '$server_name' to stop." >&2
             exit 1
         fi
