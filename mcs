@@ -13,11 +13,11 @@ esac
 usage() {
     cat <<'EOF'
 Usage:
-  mcs start <server> [min-memory] [max-memory]
+  mcs start <server> [min-memory] [max-memory] [--all-releases]
   mcs gen <server> [min-memory] [max-memory] [minecraft-version]
   mcs attach|mount <server>
   mcs stop <server>
-  mcs restart <server>
+  mcs restart <server> [--all-releases]
   mcs schedule list
   mcs schedule add <server> <start|stop|restart> hourly [minute]
   mcs schedule add <server> <start|stop|restart> daily <HH:MM>
@@ -151,6 +151,12 @@ case "$command_name" in
     start)
         require_server "$@"
         server_name="$2"
+        all_releases_flag=""
+        for start_arg in "${@:3}"; do
+            if [ "$start_arg" = "--all-releases" ]; then
+                all_releases_flag="--all-releases"
+            fi
+        done
         server_directory="$HOME/Documents/$server_name"
         runner_pid_file="$server_directory/.mcs-runner.pid"
         if [ -f "$runner_pid_file" ]; then
@@ -175,7 +181,11 @@ case "$command_name" in
         fi
 
         echo "[mcs] Updating Modrinth plugins for '$server_name'..."
-        if "$script_path" modrinth-update --from-start "$server_name"; then
+        modrinth_update_args=(--from-start "$server_name")
+        if [ -n "$all_releases_flag" ]; then
+            modrinth_update_args=(--all-releases "${modrinth_update_args[@]}")
+        fi
+        if "$script_path" modrinth-update "${modrinth_update_args[@]}"; then
             echo "[mcs] Plugin update check completed for '$server_name'."
         else
             echo "[mcs] WARNING: Plugin update failed; continuing with existing plugins." >&2
@@ -304,11 +314,17 @@ EOF
     restart)
         require_server "$@"
         server_name="$2"
+        start_args=("$server_name")
+        for restart_arg in "${@:3}"; do
+            if [ "$restart_arg" = "--all-releases" ]; then
+                start_args+=(--all-releases)
+            fi
+        done
         runner_pid_file="$HOME/Documents/$server_name/.mcs-runner.pid"
         if [ ! -f "$runner_pid_file" ]; then
             echo "[mcs] Server '$server_name' is not running; starting it..."
             sleep 1
-            "$script_path" start "$server_name"
+            "$script_path" start "${start_args[@]}"
             exit
         fi
         runner_pid="$(cat "$runner_pid_file")"
@@ -316,7 +332,7 @@ EOF
             rm -f "$runner_pid_file"
             echo "[mcs] Server '$server_name' is not running; starting it..."
             sleep 1
-            "$script_path" start "$server_name"
+            "$script_path" start "${start_args[@]}"
             exit
         fi
         "$script_path" stop "$server_name"
@@ -337,7 +353,7 @@ EOF
         fi
         sleep 1
         echo "[mcs] Restarting '$server_name'..."
-        "$script_path" start "$server_name"
+        "$script_path" start "${start_args[@]}"
         ;;
     schedule|cron)
         if ! command -v crontab >/dev/null 2>&1; then
