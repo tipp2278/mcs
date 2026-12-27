@@ -4,6 +4,7 @@ set -e
 
 command_name="${1:-}"
 script_path="$(command -v "$0")"
+server_name_pattern='^[[:alnum:]_. -]+$'
 case "$script_path" in
     /*) ;;
     *) script_path="$PWD/$script_path" ;;
@@ -180,7 +181,7 @@ case "$command_name" in
         min_memory="${3:-1G}"
         max_memory="${4:-2G}"
         minecraft_version="${5:-}"
-        if ! [[ "$server_name" =~ ^[[:alnum:]_. -]+$ ]]; then
+        if ! [[ "$server_name" =~ $server_name_pattern ]]; then
             echo "Server name may contain only letters, numbers, spaces, dot, underscore, and dash." >&2
             exit 1
         fi
@@ -394,7 +395,7 @@ EOF
                     echo "[mcs] Job ID may contain only letters, numbers, dot, underscore, and dash." >&2
                     exit 1
                 fi
-                if ! [[ "$server_name" =~ ^[[:alnum:]_. -]+$ ]]; then
+                if ! [[ "$server_name" =~ $server_name_pattern ]]; then
                     echo "[mcs] Server name may contain only letters, numbers, spaces, dot, underscore, and dash." >&2
                     exit 1
                 fi
