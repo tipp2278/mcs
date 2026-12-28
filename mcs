@@ -400,11 +400,16 @@ EOF
         fi
         echo "[mcs] Broadcasting restart countdown to '$server_name'..."
         for seconds_remaining in 5 4 3 2 1; do
+            if [ "$seconds_remaining" -eq 1 ]; then
+                restart_message='say Server restarting in 1 second.\r'
+            else
+                restart_message="say Server restarting in ${seconds_remaining} seconds.\r"
+            fi
             broadcast_failed=0
             while IFS= read -r screen_session; do
                 [ -n "$screen_session" ] || continue
                 if ! screen -S "$screen_session" -X stuff \
-                    "say Server restarting in ${seconds_remaining} seconds.\r"; then
+                    "$restart_message"; then
                     broadcast_failed=1
                 fi
             done <<< "$screen_sessions"
