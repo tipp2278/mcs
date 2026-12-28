@@ -23,7 +23,7 @@ Usage:
   mcs schedule add <server> <start|stop|restart> daily <HH:MM>
   mcs schedule add <server> <start|stop|restart> weekly <MON-SUN> <HH:MM>
   mcs schedule edit <job-id> <server> <start|stop|restart> <preset> [details]
-  mcs schedule remove <job-id>
+  mcs schedule remove <job-id|all>
   mcs paper enable <server>
   mcs paper disable <server>
   mcs upgrade <server> <jar-url>
@@ -176,6 +176,28 @@ build_cron_schedule() {
             return 1
             ;;
     esac
+}
+
+cron_remove_all() {
+    local cron_temp
+    removed_job_count="$(printf '%s\n' "$current_crontab" |
+        awk '$NF ~ /^#mcs-job=/ { count++ } END { print count+0 }')"
+    if [ "$removed_job_count" -eq 0 ]; then
+        return 0
+    fi
+
+    cron_temp="$(mktemp)" || return 1
+    if ! printf '%s\n' "$current_crontab" |
+        awk '$NF !~ /^#mcs-job=/' > "$cron_temp"; then
+        rm -f "$cron_temp"
+        return 1
+    fi
+    if crontab "$cron_temp"; then
+        rm -f "$cron_temp"
+        return 0
+    fi
+    rm -f "$cron_temp"
+    return 1
 }
 
 case "$command_name" in
@@ -579,21 +601,38 @@ EOF
                 fi
                 ;;
             remove)
-                if [ "$#" -ne 3 ] || ! [[ "$3" =~ ^[[:alnum:]_.-]+$ ]]; then
+                if [ "$#" -ne 3 ]; then
                     usage >&2
                     exit 1
                 fi
-                job_id="$3"
-                marker="#mcs-job=$job_id"
-                if ! cron_has_marker "$marker"; then
-                    echo "[mcs] Scheduled job '$job_id' was not found." >&2
-                    exit 1
-                fi
-                if cron_write "$marker" ""; then
-                    echo "[mcs] Removed scheduled job '$job_id'."
+                if [ "$3" = "all" ]; then
+                    if cron_remove_all; then
+                        if [ "$removed_job_count" -eq 0 ]; then
+                            echo "[mcs] No managed scheduled jobs found."
+                        else
+                            echo "[mcs] Removed $removed_job_count managed scheduled job(s)."
+                        fi
+                    else
+                        echo "[mcs] Failed to remove all managed scheduled jobs." >&2
+                        exit 1
+                    fi
                 else
-                    echo "[mcs] Failed to remove scheduled job '$job_id'." >&2
-                    exit 1
+                    if ! [[ "$3" =~ ^[[:alnum:]_.-]+$ ]]; then
+                        usage >&2
+                        exit 1
+                    fi
+                    job_id="$3"
+                    marker="#mcs-job=$job_id"
+                    if ! cron_has_marker "$marker"; then
+                        echo "[mcs] Scheduled job '$job_id' was not found." >&2
+                        exit 1
+                    fi
+                    if cron_write "$marker" ""; then
+                        echo "[mcs] Removed scheduled job '$job_id'."
+                    else
+                        echo "[mcs] Failed to remove scheduled job '$job_id'." >&2
+                        exit 1
+                    fi
                 fi
                 ;;
             *)
